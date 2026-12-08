@@ -1,0 +1,8 @@
+__pycache__/
+data/
+build/
+dist/
+*.spec
+*.py[cod]
+assets/library.ico
+assets/library-icon.png
