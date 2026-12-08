@@ -203,7 +203,7 @@ def launch_library_window(server: ThreadingHTTPServer, url: str) -> None:
 
     root = tk.Tk()
     root.title("فهرس المكتبة")
-    root.geometry("390x235")
+    root.geometry("430x265")
     root.resizable(False, False)
     try:
         root.iconbitmap(str(ICON_PATH))
@@ -219,15 +219,17 @@ def launch_library_window(server: ThreadingHTTPServer, url: str) -> None:
     buttons.pack(fill="x", pady=(18, 0))
     ttk.Button(buttons, text="فتح الفهرس", command=lambda: open_catalog(url)).pack(side="right")
     ttk.Button(buttons, text="مجلد النسخ والبيانات", command=open_data_folder).pack(side="right", padx=8)
-    ttk.Label(frame, text="إغلاق هذه النافذة يوقف النظام المحلي.", foreground="#6b7280").pack(anchor="e", pady=(13, 0))
+    ttk.Button(buttons, text="إيقاف النظام", command=close_app).pack(side="left")
+    ttk.Label(frame, text="إغلاق النافذة يصغّرها فقط؛ استخدم «إيقاف النظام» لإنهاء التشغيل.", foreground="#6b7280", wraplength=380).pack(anchor="e", pady=(13, 0))
 
     def close_app() -> None:
         # The serving thread is separate; shutdown must run outside the Tk event loop.
         threading.Thread(target=server.shutdown, daemon=True).start()
         root.destroy()
 
-    root.protocol("WM_DELETE_WINDOW", close_app)
+    root.protocol("WM_DELETE_WINDOW", root.iconify)
     root.after(700, lambda: open_catalog(url))
+    root.after(1800, root.iconify)
     root.mainloop()
 
 
