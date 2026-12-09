@@ -9,6 +9,8 @@ import sqlite3
 import subprocess
 import sys
 import threading
+import unicodedata
+import uuid
 import webbrowser
 from contextlib import closing
 from datetime import datetime, timezone
@@ -68,6 +70,106 @@ def json_response(handler: BaseHTTPRequestHandler, data: object, status: int = 2
     handler.send_header("Cache-Control", "no-store")
     handler.end_headers()
     handler.wfile.write(payload)
+
+
+def import_key(value: object) -> str:
+    value = unicodedata.normalize("NFKC", str(value or "")).casefold()
+    value = value.translate(str.maketrans("أإآٱىـ", "ااااي "))
+    value = "".join(
+        str(unicodedata.decimal(c)) if c.isdecimal() else c
+        for c in value if not unicodedata.category(c).startswith("M")
+    )
+    return " ".join(value.split())
+
+
+def import_isbn(value: object) -> str:
+    key = "".join(c for c in import_key(value) if c in "0123456789x")
+    return key if len(key) in (10, 13) else ""
+
+
+def append_new_books(db: sqlite3.Connection, incoming: list) -> dict:
+    # Lock before reading: concurrent imports must check the same committed catalog.
+    db.execute("BEGIN IMMEDIATE")
+    titles: dict[str, list] = {}
+    isbns: dict[str, list] = {}
+    ids: set[str] = set()
+    numbers: set[str] = set()
+
+    def remember(book: dict) -> None:
+        ids.add(str(book["id"]))
+        number = import_key(book.get("copyNo"))
+        if number:
+            numbers.add(number)
+        titles.setdefault(import_key(book.get("title")), []).append(book)
+        isbn = import_isbn(book.get("isbn"))
+        if isbn:
+            isbns.setdefault(isbn, []).append(book)
+
+    for row in db.execute("SELECT id, data_json FROM books"):
+        remember({**json.loads(row["data_json"]), "id": row["id"]})
+    added = duplicates = invalid = 0
+    now = datetime.now(timezone.utc).isoformat()
+    next_number = 1
+    fields = ("title", "author", "category", "publisher", "pubYear", "edition", "pages",
+              "isbn", "summary", "authorBio", "keywords", "cabinet", "shelf", "copyNo",
+              "status", "borrowerName", "loanDate", "borrowerPhone", "coverUrl")
+
+    def distinct_copy(old: dict, number: str) -> bool:
+        old_number = import_key(old.get("copyNo"))
+        return bool(number and old_number and number != old_number)
+
+    for raw in incoming:
+        if not isinstance(raw, dict) or not isinstance(raw.get("title"), str) or not import_key(raw["title"]):
+            invalid += 1
+            continue
+        book = {
+            key: str(raw[key]).strip()
+            for key in fields if isinstance(raw.get(key), (str, int)) and not isinstance(raw[key], bool)
+        }
+        raw_id = raw.get("id")
+        source_id = raw_id.strip() if isinstance(raw_id, str) else ""
+        number = import_key(book.get("copyNo"))
+        isbn = import_isbn(book.get("isbn"))
+        author = import_key(book.get("author"))
+        edition = import_key(book.get("edition"))
+        candidates = titles.get(import_key(book["title"]), ())
+        if ((source_id and source_id in ids) or (number and number in numbers)
+                or (isbn and any(not distinct_copy(old, number) for old in isbns.get(isbn, ())))
+                or any(
+                    not distinct_copy(old, number)
+                    and not (author and import_key(old.get("author")) and author != import_key(old.get("author")))
+                    and not (edition and import_key(old.get("edition")) and edition != import_key(old.get("edition")))
+                    and not (isbn and import_isbn(old.get("isbn")) and isbn != import_isbn(old.get("isbn")))
+                    for old in candidates
+                )):
+            duplicates += 1
+            continue
+        if not number:
+            while str(next_number) in numbers:
+                next_number += 1
+            book["copyNo"] = str(next_number)
+            next_number += 1
+        # Use a locally generated safe identifier, never markup from an imported ID.
+        book["id"] = str(uuid.uuid4())
+        book["createdAt"] = book["updatedAt"] = now
+        if book.get("status") not in ("متاح", "مُعار", "مفقود"):
+            book["status"] = "متاح"
+        if book["status"] != "مُعار":
+            for key in ("borrowerName", "loanDate", "borrowerPhone"):
+                book.pop(key, None)
+        db.execute("""
+            INSERT INTO books(id,title,author,category,status,data_json,created_at,updated_at)
+            VALUES(?,?,?,?,?,?,?,?)
+        """, (book["id"], book["title"], book.get("author", ""), book.get("category", ""),
+              book["status"], json.dumps(book, ensure_ascii=False, separators=(",", ":")), now, now))
+        remember(book)
+        if source_id:
+            ids.add(source_id)
+        added += 1
+    if added:
+        db.execute("INSERT INTO app_meta(key,value) VALUES('initialized','1') "
+                   "ON CONFLICT(key) DO UPDATE SET value='1'")
+    return {"added": added, "duplicates": duplicates, "invalid": invalid}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -140,6 +242,28 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
             return
         self.send_error(404)
+
+    def do_POST(self) -> None:  # noqa: N802
+        if urlparse(self.path).path != "/api/books/import":
+            self.send_error(404)
+            return
+        if not self._origin_is_local() or self.headers.get_content_type() != "application/json":
+            json_response(self, {"error": "الطلب غير مسموح"}, 403)
+            return
+        try:
+            incoming = self._read_json()
+            if isinstance(incoming, dict):
+                incoming = incoming.get("books")
+            if not isinstance(incoming, list) or len(incoming) > 100_000:
+                raise ValueError("قائمة الكتب غير صالحة")
+            with closing(connect_db()) as db, db:
+                result = append_new_books(db, incoming)
+            json_response(self, result, 200)
+        except ValueError as exc:
+            json_response(self, {"error": str(exc)}, 400)
+        except (sqlite3.Error, OSError) as exc:
+            print("Database import failed:", type(exc).__name__)
+            json_response(self, {"error": "تعذر حفظ الكتب الجديدة"}, 500)
 
     def do_PUT(self) -> None:  # noqa: N802
         if urlparse(self.path).path != "/api/books":
