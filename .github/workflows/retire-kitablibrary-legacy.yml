@@ -1,0 +1,41 @@
+name: Retire legacy Kitab Archive installers
+
+on:
+  push:
+    branches: [maintenance/retire-legacy-downloads]
+    paths: [.github/workflows/retire-kitablibrary-legacy.yml]
+
+permissions:
+  contents: write
+
+jobs:
+  unpublish-legacy-releases:
+    if: github.repository == 'ThioHernandez/kitab-archive-app'
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ThioHernandez/kitab-archive-app
+    steps:
+      - name: Verify the public replacement and draft only old releases
+        shell: bash
+        run: |
+          set -euo pipefail
+          verified=0
+          for attempt in {1..15}; do
+            if curl -fsS --max-time 15 "https://api.github.com/repos/$GH_REPO/releases/latest" |
+              jq -e '.tag_name == "v1.0.4" and (.draft == false) and
+                ([.assets[] | select(.state == "uploaded" and .size > 0) | .name] |
+                (index("KitabArchive-Setup.exe") != null and index("KitabArchive.exe") != null))' > /dev/null; then
+              verified=1
+              break
+            fi
+            sleep 15
+          done
+          [[ "$verified" == 1 ]] || { echo "Replacement is not publicly available; no changes made."; exit 1; }
+          for tag in v1.0.1 v1.0.2 v1.0.3; do
+            draft="$(gh release view "$tag" --json isDraft --jq .isDraft)"
+            if [[ "$draft" == false ]]; then gh release edit "$tag" --draft=true; fi
+            [[ "$(gh release view "$tag" --json isDraft --jq .isDraft)" == true ]]
+            echo "$tag: now a draft; tags and files not deleted."
+          done
+          gh release view v1.0.4 --json isDraft,assets --jq '{isDraft, assets:[.assets[].name]}'
