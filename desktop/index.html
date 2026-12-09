@@ -41,7 +41,7 @@
       <div class="side-bottom"><span class="dot"></span> <span id="dbStatus">قاعدة بيانات محلية</span></div>
     </aside>
     <main>
-      <div class="topbar"><div class="crumb">الرئيسية <span style="color:#b6aa9c">/</span> فهرس الكتب</div><div class="top-actions"><button class="icon-button" id="importBtn" title="استيراد نسخة احتياطية" aria-label="استيراد نسخة احتياطية">↥</button><input id="importFile" type="file" accept="application/json" class="hidden"><div class="avatar" title="مكتبتك">ك</div></div></div>
+      <div class="topbar"><div class="crumb">الرئيسية <span style="color:#b6aa9c">/</span> فهرس الكتب</div><div class="top-actions"><button type="button" class="secondary" id="appendBtn">استيراد كتب جديدة</button><input id="appendFile" type="file" accept=".json,application/json" class="hidden"><button class="icon-button" id="importBtn" title="استيراد نسخة احتياطية" aria-label="استيراد نسخة احتياطية">↥</button><input id="importFile" type="file" accept="application/json" class="hidden"><div class="avatar" title="مكتبتك">ك</div></div></div>
       <section class="welcome"><div><div class="eyebrow">مَسَاحةٌ لِلْمَعْرِفَة</div><h1>مكتبتك، في متناول البحث.</h1><p>فهرس بسيط يجمع بيانات الكتب ونبذها ومواقعها على الرفوف، لتصل إلى ما تبحث عنه بسهولة.</p></div><button class="primary add-trigger"><span>＋</span> إضافة كتاب إلى الفهرس</button></section>
       <section class="hero"><div class="hero-copy"><div class="eyebrow">ابحث في مقتنيات المكتبة</div><h2>أيُّ كتاب تبحث عنه؟</h2><p>ابحث بعنوان الكتاب أو اسم المؤلف أو موضوعه أو رقم موقعه.</p><div class="searchbox"><span class="searchico">⌕</span><input id="search" type="search" placeholder="اكتب عنوانًا، مؤلفًا، أو كلمة مفتاحية..." autocomplete="off"><button id="clearSearch">مسح</button></div></div><div class="hero-mark"><svg viewBox="0 0 100 100"><path d="M17 25c14-4 25-2 33 5v48c-8-7-19-9-33-5zM83 25c-14-4-25-2-33 5v48c8-7 19-9 33-5z"/><path d="M25 37c8-2 15-1 20 2M25 46c8-2 15-1 20 2M75 37c-8-2-15-1-20 2m20 7c-8-2-15-1-20 2"/><path d="M50 30v48"/></svg></div></section>
       <section class="stats" aria-label="إحصاءات الفهرس"><div class="stat"><div class="stat-icon">▤</div><div><small>إجمالي العناوين</small><strong id="statTitles">٠</strong></div></div><div class="stat"><div class="stat-icon">▣</div><div><small>الكتب المتاحة</small><strong id="statAvailable">٠</strong></div></div><div class="stat"><div class="stat-icon">◉</div><div><small>التصنيفات</small><strong id="statCats">٠</strong></div></div><div class="stat"><div class="stat-icon">⌖</div><div><small>الكتب المُعارة</small><strong id="statLent">٠</strong></div></div></section>
@@ -111,6 +111,28 @@
     document.querySelectorAll('[data-close]').forEach(b=>b.onclick=()=>$(b.dataset.close).classList.remove('open'));document.querySelectorAll('.overlay').forEach(o=>o.addEventListener('click',e=>{if(e.target===o)o.classList.remove('open')}));document.addEventListener('keydown',e=>{if(e.key==='Escape')document.querySelectorAll('.overlay.open').forEach(o=>o.classList.remove('open'))});
     function exportData(){const blob=new Blob([JSON.stringify({format:'kitab-archive-backup-v1',exportedAt:new Date().toISOString(),books},null,2)],{type:'application/json'});const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='نسخة-احتياطية-فهرس-المكتبة.json';a.click();URL.revokeObjectURL(a.href);toast('تم تنزيل النسخة الاحتياطية')}
     $('exportBtn').onclick=exportData;$('nav-backup').onclick=exportData;
+    $('appendBtn').onclick=()=>$('appendFile').click();
+    $('appendFile').onchange=async e=>{
+      const file=e.target.files?.[0];if(!file)return;
+      const button=$('appendBtn');
+      e.target.value='';
+      button.disabled=true;
+      try{
+        if(file.size>12*1024*1024){toast('حجم الملف أكبر من الحد المسموح');return}
+        let incoming;
+        try{
+          const obj=JSON.parse(await file.text());incoming=Array.isArray(obj)?obj:obj?.books;
+          if(!Array.isArray(incoming)||!incoming.length)throw new Error();
+        }catch{toast('اختر ملف JSON يحتوي على قائمة كتب');return}
+        if(!confirm('سيُفحص '+arab(incoming.length)+' سجل لإضافة الكتب الجديدة فقط، دون استبدال الفهرس. هل تريد المتابعة؟'))return;
+        const response=await fetch('/api/books/import',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(incoming)});
+        if(!response.ok)throw new Error();
+        const result=await response.json();
+        if(result.added)await initialize();
+        toast('أضيف '+arab(result.added)+'، مكرر '+arab(result.duplicates)+'، غير صالح '+arab(result.invalid));
+      }catch{toast('تعذر إكمال الاستيراد. أعد المحاولة؛ لن تُضاف الكتب المكررة.')}
+      finally{button.disabled=false}
+    };
     $('importBtn').onclick=()=>$('importFile').click();$('importFile').onchange=async e=>{const f=e.target.files[0];if(!f)return;try{const obj=JSON.parse(await f.text()),incoming=Array.isArray(obj)?obj:obj.books;if(!Array.isArray(incoming))throw new Error();if(confirm(`سيتم استبدال الفهرس الحالي بـ ${arab(incoming.length)} سجل. هل تريد المتابعة؟`)){books=incoming.filter(b=>b&&b.title).map(b=>({...b,id:b.id||crypto.randomUUID()}));if(await save())toast('تم استيراد سجلات الفهرس')}}catch{toast('تعذر قراءة الملف. اختر نسخة JSON صالحة.')}e.target.value=''};
     $('nav-add').onclick=openAdd;$('nav-home').onclick=()=>{clearFilters();window.scrollTo({top:0,behavior:'smooth'})};$('nav-backup').title='تنزيل نسخة JSON من بيانات الفهرس';
     initialize();
